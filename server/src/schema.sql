@@ -1,0 +1,141 @@
+CREATE TABLE IF NOT EXISTS vendor_users (
+  id SERIAL PRIMARY KEY, login_id TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, totp_secret TEXT NOT NULL,
+  last_totp_step BIGINT NOT NULL DEFAULT 0, failed_attempts INT NOT NULL DEFAULT 0, locked_until TIMESTAMPTZ);
+
+CREATE TABLE IF NOT EXISTS shops (
+  id SERIAL PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  gstin TEXT NOT NULL DEFAULT '', footer TEXT NOT NULL DEFAULT 'Thank you! Visit again.', logo TEXT,
+  settings JSONB NOT NULL DEFAULT '{}', wa_token_enc TEXT, status TEXT NOT NULL DEFAULT 'active',
+  license_expires DATE, bill_seq INT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, login_id TEXT NOT NULL, full_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner','manager','cashier','stock')), password_hash TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true, must_change_password BOOLEAN NOT NULL DEFAULT true,
+  failed_attempts INT NOT NULL DEFAULT 0, locked_until TIMESTAMPTZ, last_login TIMESTAMPTZ, UNIQUE (shop_id, login_id));
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user_id INT REFERENCES users ON DELETE CASCADE, vendor_id INT REFERENCES vendor_users ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL, last_seen TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id BIGSERIAL PRIMARY KEY, shop_id INT, kind TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'info',
+  login_id TEXT, ip TEXT, user_agent TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGSERIAL PRIMARY KEY, shop_id INT NOT NULL, user_id INT, action TEXT NOT NULL, entity TEXT NOT NULL,
+  details JSONB NOT NULL DEFAULT '{}', at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS products (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, name TEXT NOT NULL, brand TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '', tax_rate INT, active BOOLEAN NOT NULL DEFAULT true);
+
+CREATE TABLE IF NOT EXISTS variants (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, product_id INT NOT NULL REFERENCES products, size TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '', sku TEXT NOT NULL, barcode TEXT NOT NULL, cost BIGINT NOT NULL CHECK (cost >= 0),
+  price BIGINT NOT NULL CHECK (price >= 0), stock INT NOT NULL DEFAULT 0, low_stock INT NOT NULL DEFAULT 5,
+  active BOOLEAN NOT NULL DEFAULT true, UNIQUE (shop_id, sku), UNIQUE (shop_id, barcode));
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id BIGSERIAL PRIMARY KEY, shop_id INT NOT NULL, variant_id INT NOT NULL REFERENCES variants, type TEXT NOT NULL,
+  qty INT NOT NULL, stock_after INT NOT NULL, unit_cost BIGINT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+  user_id INT, at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS customers (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, name TEXT NOT NULL, phone TEXT NOT NULL,
+  place TEXT NOT NULL DEFAULT '', points INT NOT NULL DEFAULT 0, whatsapp_opt_in BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (shop_id, phone));
+
+CREATE TABLE IF NOT EXISTS salesmen (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, code TEXT NOT NULL, name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '', active BOOLEAN NOT NULL DEFAULT true, UNIQUE (shop_id, code));
+
+CREATE TABLE IF NOT EXISTS bills (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, invoice_no TEXT NOT NULL, request_key TEXT NOT NULL,
+  customer_id INT REFERENCES customers, salesman_id INT REFERENCES salesmen, cashier_id INT NOT NULL,
+  inclusive BOOLEAN NOT NULL, gross BIGINT NOT NULL, discount BIGINT NOT NULL, tax BIGINT NOT NULL,
+  round_off BIGINT NOT NULL, total BIGINT NOT NULL, refunded BIGINT NOT NULL DEFAULT 0,
+  points INT NOT NULL DEFAULT 0, salesman_points INT NOT NULL DEFAULT 0, loyalty_base_ex_tax BOOLEAN NOT NULL,
+  loyalty_step BIGINT NOT NULL, loyalty_per INT NOT NULL, incentive_step BIGINT NOT NULL, incentive_per INT NOT NULL,
+  point_value BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'paid', at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (shop_id, invoice_no), UNIQUE (shop_id, request_key));
+
+CREATE TABLE IF NOT EXISTS bill_items (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, bill_id INT NOT NULL REFERENCES bills, variant_id INT NOT NULL REFERENCES variants,
+  name TEXT NOT NULL, size TEXT NOT NULL, color TEXT NOT NULL, qty INT NOT NULL CHECK (qty > 0), price BIGINT NOT NULL,
+  cost BIGINT NOT NULL, discount BIGINT NOT NULL, tax_rate INT NOT NULL, tax BIGINT NOT NULL, total BIGINT NOT NULL,
+  returned_qty INT NOT NULL DEFAULT 0 CHECK (returned_qty <= qty));
+
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, bill_id INT NOT NULL REFERENCES bills, method TEXT NOT NULL,
+  amount BIGINT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS returns (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, bill_id INT NOT NULL REFERENCES bills, refund BIGINT NOT NULL,
+  tax BIGINT NOT NULL, cost_restocked BIGINT NOT NULL, method TEXT NOT NULL, reason TEXT NOT NULL, user_id INT,
+  at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS points_ledger (
+  id BIGSERIAL PRIMARY KEY, shop_id INT NOT NULL, customer_id INT NOT NULL REFERENCES customers, delta INT NOT NULL,
+  reason TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS gifts (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, name TEXT NOT NULL, points_cost INT NOT NULL CHECK (points_cost > 0),
+  cost BIGINT NOT NULL DEFAULT 0, stock INT NOT NULL DEFAULT 0 CHECK (stock >= 0), active BOOLEAN NOT NULL DEFAULT true);
+
+CREATE TABLE IF NOT EXISTS redemptions (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, gift_id INT NOT NULL REFERENCES gifts, customer_id INT NOT NULL REFERENCES customers,
+  points INT NOT NULL, cost BIGINT NOT NULL, user_id INT, at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, category TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  amount BIGINT NOT NULL CHECK (amount > 0), spent_on DATE NOT NULL);
+
+CREATE TABLE IF NOT EXISTS payouts (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, salesman_id INT NOT NULL REFERENCES salesmen, month TEXT NOT NULL,
+  amount BIGINT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (salesman_id, month));
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, name TEXT NOT NULL, message TEXT NOT NULL, audience TEXT NOT NULL,
+  at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS message_logs (
+  id BIGSERIAL PRIMARY KEY, shop_id INT NOT NULL, campaign_id INT REFERENCES campaigns, kind TEXT NOT NULL,
+  name TEXT NOT NULL, phone TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'manual',
+  error TEXT, wa_id TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE INDEX IF NOT EXISTS bills_at ON bills (shop_id, at);
+CREATE INDEX IF NOT EXISTS items_bill ON bill_items (bill_id);
+CREATE INDEX IF NOT EXISTS moves_at ON stock_movements (shop_id, at);
+CREATE INDEX IF NOT EXISTS sec_at ON security_events (at);
+
+-- Added in Studio edition (safe to run on an existing database)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users (shop_id, lower(email)) WHERE email IS NOT NULL;
+ALTER TABLE salesmen ADD COLUMN IF NOT EXISTS designation TEXT NOT NULL DEFAULT 'Salesman';
+ALTER TABLE salesmen ADD COLUMN IF NOT EXISTS sells BOOLEAN NOT NULL DEFAULT true;
+
+CREATE TABLE IF NOT EXISTS otps (
+  user_id INT NOT NULL REFERENCES users ON DELETE CASCADE, purpose TEXT NOT NULL CHECK (purpose IN ('login','reset')),
+  code_hash TEXT NOT NULL, attempts INT NOT NULL DEFAULT 0, expires_at TIMESTAMPTZ NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now(), sends INT NOT NULL DEFAULT 1, window_start TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, purpose));
+ALTER TABLE otps ADD COLUMN IF NOT EXISTS sends INT NOT NULL DEFAULT 1, ADD COLUMN IF NOT EXISTS window_start TIMESTAMPTZ NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS attendance (
+  id BIGSERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops, salesman_id INT NOT NULL REFERENCES salesmen,
+  day DATE NOT NULL, status TEXT NOT NULL CHECK (status IN ('present','half','leave','absent')),
+  check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, note TEXT NOT NULL DEFAULT '', UNIQUE (salesman_id, day));
+
+-- Row level security: the database itself refuses to show one shop's data to another.
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['audit_logs','products','variants','stock_movements','customers','salesmen','bills','bill_items',
+    'payments','returns','points_ledger','gifts','redemptions','expenses','payouts','campaigns','message_logs','attendance'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format('DROP POLICY IF EXISTS shop_isolation ON %I', t);
+    EXECUTE format('CREATE POLICY shop_isolation ON %I USING (shop_id = NULLIF(current_setting(''app.shop_id'', true), '''')::int) WITH CHECK (shop_id = NULLIF(current_setting(''app.shop_id'', true), '''')::int)', t);
+  END LOOP;
+END $$;

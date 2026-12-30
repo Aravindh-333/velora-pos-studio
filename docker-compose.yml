@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: always
+    environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", POSTGRES_DB: menswear }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d menswear"], interval: 5s, retries: 20 }
+  app:
+    build: .
+    restart: always
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://pos_app:${APP_DB_PASSWORD:?}@db:5432/menswear
+      APP_SECRET: ${APP_SECRET:?}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      WA_VERIFY_TOKEN: ${WA_VERIFY_TOKEN:-}
+      WA_APP_SECRET: ${WA_APP_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+  # Run once for first setup and after updates: docker compose run --rm setup
+  # Only this short-lived container knows the database administrator password; the running app does not.
+  setup:
+    build: .
+    profiles: [setup]
+    depends_on: { db: { condition: service_healthy } }
+    command: node server/scripts/setup.js
+    environment:
+      ADMIN_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/menswear
+      DATABASE_URL: postgres://pos_app:${APP_DB_PASSWORD:?}@db:5432/menswear
+      APP_SECRET: ${APP_SECRET:?}
+  web:
+    image: caddy:2-alpine
+    restart: always
+    command: caddy reverse-proxy --from ${DOMAIN:?} --to app:4000
+    ports: ["80:80", "443:443"]
+    volumes: [caddy:/data]
+    depends_on: [app]
+  backup:
+    image: postgres:16-alpine
+    restart: always
+    depends_on: { db: { condition: service_healthy } }
+    environment: { PGPASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: [./backups:/backups]
+    # One dump at start and then daily. Keeps 30 days.
+    entrypoint: ["sh", "-c", "while true; do f=/backups/menswear-$$(date +%F-%H%M).dump; pg_dump -h db -U postgres -Fc menswear > $$f.tmp && mv $$f.tmp $$f; find /backups -name '*.dump' -mtime +30 -delete; sleep 86400; done"]
+volumes:
+  pgdata:
+  caddy:
