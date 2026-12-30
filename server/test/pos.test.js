@@ -1,4 +1,4 @@
-// Integration tests against a real PostgreSQL. Needs TEST_ADMIN_URL (a superuser on an EMPTY throwaway database)
+﻿// Integration tests against a real PostgreSQL. Needs TEST_ADMIN_URL (a superuser on an EMPTY throwaway database)
 // and TEST_DATABASE_URL (the restricted app user on the same database).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -303,6 +303,91 @@ test('API end to end', { skip: !enabled && 'set TEST_DATABASE_URL and TEST_ADMIN
     assert.ok(shops.length >= 2);
     assert.ok((await v('GET', '/vendor/events')).some((e) => e.kind === 'login_failed'));
     await v('GET', '/customers', null, 401);
+    const shopA = shops.find((s) => s.code === 'A' + run);
+    const shopB = shops.find((s) => s.code === 'B' + run);
+
+    assert.ok(shopA, 'Shop A must exist');
+    assert.ok(shopB, 'Shop B must exist');
+
+    // Subscription plans
+    const plans = await v('GET', '/vendor/plans');
+    assert.ok(Array.isArray(plans));
+
+    const plan = await v('POST', '/vendor/plans', {
+      name: 'Test Plan ' + run,
+      billingCycle: 'monthly',
+      priceRupees: 599,
+      durationDays: 30,
+    });
+
+    assert.equal(Number(plan.price_paise), 59900);
+
+    // Update subscription plan
+    const updated = await v(
+      'PATCH',
+      `/vendor/plans/${plan.id}`,
+      { priceRupees: 699 },
+    );
+
+    assert.equal(Number(updated.price_paise), 69900);
+
+    // Assign subscription
+    const subscription = await v(
+      'POST',
+      '/vendor/subscriptions',
+      {
+        shopId: shopA.id,
+        planId: plan.id,
+      },
+    );
+
+    assert.equal(subscription.shop_id, shopA.id);
+    assert.equal(subscription.plan_id, plan.id);
+    assert.equal(subscription.status, 'pending');
+
+    // Duplicate subscription must return HTTP 409
+    await v(
+      'POST',
+      '/vendor/subscriptions',
+      {
+        shopId: shopA.id,
+        planId: plan.id,
+      },
+      409,
+    );
+
+    // Subscription history
+    const subscriptions = await v('GET', '/vendor/subscriptions');
+    assert.ok(subscriptions.some((s) => s.id === subscription.id));
+
+    // Payment history
+    const payments = await v('GET', '/vendor/payments');
+    assert.ok(Array.isArray(payments));
+
+    // Revenue report
+    const revenue = await v('GET', '/vendor/revenue');
+    assert.ok('total_revenue_paise' in revenue);
+    assert.ok('successful_payments' in revenue);
+
+    // Deactivate plan
+    const deactivated = await v(
+      'PATCH',
+      `/vendor/plans/${plan.id}`,
+      { active: false },
+    );
+
+    assert.equal(deactivated.active, false);
+
+    // Inactive plan must be rejected
+    await v(
+      'POST',
+      '/vendor/subscriptions',
+      {
+        shopId: shopB.id,
+        planId: plan.id,
+      },
+      404,
+    );
     await v('PATCH', `/vendor/shops/${shops.find((s) => s.code === 'A' + run).id}`, { status: 'suspended' });
     await owner('GET', '/variants', null, 401);
   });
